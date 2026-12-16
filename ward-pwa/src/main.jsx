@@ -37,6 +37,7 @@ function App() {
   const [selectedSurah, setSelectedSurah] = useState(null)
   const [loading, setLoading] = useState(false)
   const [quranError, setQuranError] = useState('')
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
@@ -50,15 +51,19 @@ function App() {
     if (active !== 'المصحف' || Object.keys(verses).length > 0) return
 
     let cancelled = false
-    setLoading(true)
-    setQuranError('')
 
-    fetch('/quran-uthmani.txt')
-      .then(response => {
-        if (!response.ok) throw new Error('تعذر تحميل ملف القرآن')
-        return response.text()
-      })
-      .then(text => {
+    async function loadQuran() {
+      setLoading(true)
+      setQuranError('')
+
+      try {
+        const response = await fetch('/quran-uthmani.txt')
+
+        if (!response.ok) {
+          throw new Error('Quran file could not be loaded')
+        }
+
+        const text = await response.text()
         const result = {}
 
         text.split(/\r?\n/).forEach(line => {
@@ -67,43 +72,55 @@ function App() {
           const first = line.indexOf('|')
           const second = line.indexOf('|', first + 1)
 
-          const surahNumber = Number(line.slice(0, first))
-          const ayahNumber = Number(line.slice(first + 1, second))
+          const surah = Number(line.slice(0, first))
+          const ayah = Number(line.slice(first + 1, second))
           const verseText = line.slice(second + 1)
 
           if (
-            surahNumber >= 1 &&
-            surahNumber <= 114 &&
-            ayahNumber > 0 &&
+            surah >= 1 &&
+            surah <= 114 &&
+            ayah > 0 &&
             verseText
           ) {
-            if (!result[surahNumber]) result[surahNumber] = []
-            result[surahNumber].push({
-              number: ayahNumber,
+            if (!result[surah]) result[surah] = []
+
+            result[surah].push({
+              number: ayah,
               text: verseText
             })
           }
         })
 
+        const valid =
+          Object.keys(result).length === 114 &&
+          result[1]?.length === 7 &&
+          result[2]?.length === 286 &&
+          result[114]?.length === 6
+
+        if (!valid) {
+          throw new Error('Quran data validation failed')
+        }
+
         if (!cancelled) {
-          if (Object.keys(result).length !== 114) {
-            throw new Error('لم تكتمل قراءة بيانات السور')
-          }
           setVerses(result)
           setLoading(false)
         }
-      })
-      .catch(() => {
+      } catch (error) {
         if (!cancelled) {
-          setQuranError('تعذر تحميل ملف القرآن. تأكد من اتصال الإنترنت وحاول مرة أخرى.')
+          setQuranError(
+            'تعذر تحميل ملف القرآن أو التحقق من بياناته. حاول مرة أخرى.'
+          )
           setLoading(false)
         }
-      })
+      }
+    }
+
+    loadQuran()
 
     return () => {
       cancelled = true
     }
-  }, [active, verses])
+  }, [active, retry, verses])
 
   const progress = Math.min(
     100,
@@ -123,6 +140,62 @@ function App() {
     localStorage.setItem('ward-done', String(next))
   }
 
+  const openMushaf = () => {
+    setSelectedSurah(null)
+    setActive('المصحف')
+  }
+
+  // فصل البسملة من بداية الآية الأولى للعرض فقط.
+  // النص الأصلي في ملف Tanzil لا يتغير.
+  const getSurahDisplay = surahNumber => {
+    const surahVerses = verses[surahNumber] || []
+
+    if (
+      surahNumber === 1 ||
+      surahNumber === 9 ||
+      !surahVerses.length
+    ) {
+      return {
+        basmala: null,
+        verses: surahVerses
+      }
+    }
+
+    const firstVerse = surahVerses[0]
+    const words = firstVerse.text.trim().split(/\s+/)
+
+    const looksLikeBasmala =
+      words.length >= 5 &&
+      words[0].startsWith('ب') &&
+      words[1].startsWith('ٱللَّه') &&
+      words[2].startsWith('ٱلرَّحْمَـٰن') &&
+      words[3].startsWith('ٱلرَّحِيم')
+
+    if (!looksLikeBasmala) {
+      return {
+        basmala: null,
+        verses: surahVerses
+      }
+    }
+
+    const basmala = words.slice(0, 4).join(' ')
+    const firstAyahRemainder = words.slice(4).join(' ')
+
+    const displayedVerses = surahVerses.map((verse, index) => {
+      if (index !== 0) return verse
+
+      return {
+        ...verse,
+        text: firstAyahRemainder
+      }
+    })
+
+    return {
+      basmala,
+      verses: displayedVerses
+    }
+  }
+
   const goHome = () => {
     setActive('الرئيسية')
     setSelectedSurah(null)
@@ -130,21 +203,34 @@ function App() {
 
   return (
     <div className="app-shell">
+
       <header className="topbar">
-        <a className="brand" href="#home" onClick={goHome}>
+        <a
+          className="brand"
+          href="#home"
+          onClick={goHome}
+          aria-label="وِرد - الرئيسية"
+        >
           <span className="brand-mark">و</span>
           <span>
             <b>وِرد</b>
             <small>رفيقك اليومي مع القرآن الكريم</small>
           </span>
         </a>
-        <button className="icon-button" onClick={() => setActive('الإعدادات')}>
+
+        <button
+          className="icon-button"
+          aria-label="الإعدادات"
+          onClick={() => setActive('الإعدادات')}
+        >
           ⚙
         </button>
       </header>
 
       {active === 'المصحف' ? (
+
         <main className="quran-section">
+
           <div className="quran-header">
             <div className="eyebrow">كِتَابُ اللَّهِ</div>
             <h2>المصحف الشريف</h2>
@@ -152,21 +238,20 @@ function App() {
           </div>
 
           {selectedSurah === null ? (
+
             <>
               <h2>سور القرآن الكريم</h2>
 
               {loading && (
-                <div className="quran-loading">جارٍ تحميل السور...</div>
+                <div className="quran-loading">
+                  جارٍ تحميل القرآن الكريم...
+                </div>
               )}
 
               {quranError && (
                 <div className="notice">
                   <span>{quranError}</span>
-                  <button onClick={() => {
-                    setVerses({})
-                    setActive('الرئيسية')
-                    setTimeout(() => setActive('المصحف'), 0)
-                  }}>
+                  <button onClick={() => setRetry(value => value + 1)}>
                     إعادة المحاولة
                   </button>
                 </div>
@@ -192,7 +277,9 @@ function App() {
                 </div>
               )}
             </>
+
           ) : (
+
             <>
               <button
                 className="quran-back"
@@ -203,19 +290,38 @@ function App() {
 
               <div className="quran-header">
                 <h2>{surahNames[selectedSurah - 1]}</h2>
-                <p>سورة رقم {selectedSurah} · {verses[selectedSurah]?.length || 0} آية</p>
+                <p>
+                  سورة رقم {selectedSurah} ·
+                  {verses[selectedSurah]?.length || 0} آية
+                </p>
               </div>
 
-              <div className="quran-verses">
-                {verses[selectedSurah]?.map(ayah => (
-                  <React.Fragment key={ayah.number}>
-                    {ayah.text}{' '}
-                    <span className="quran-verse-number">
-                      ﴿{ayah.number}﴾
-                    </span>{' '}
-                  </React.Fragment>
-                ))}
-              </div>
+              {(() => {
+                const display = getSurahDisplay(selectedSurah)
+
+                return (
+                  <>
+                    {display.basmala && (
+                      <div className="quran-verses">
+                        <div style={{ textAlign: 'center' }}>
+                          {display.basmala}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="quran-verses">
+                      {display.verses.map(ayah => (
+                        <React.Fragment key={ayah.number}>
+                          {ayah.text}{' '}
+                          <span className="quran-verse-number">
+                            ﴿{ayah.number}﴾
+                          </span>{' '}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </>
+                )
+              })()}
             </>
           )}
 
@@ -223,18 +329,32 @@ function App() {
             <span>✧</span>
             <p>
               <b>مصدر النص القرآني</b><br />
-              نص Tanzil بالرسم العثماني. لم تتم إعادة كتابة نص الآيات.
+              نص Tanzil بالرسم العثماني. يُعرض من الملف الأصلي دون تعديله.
             </p>
           </div>
+
         </main>
+
       ) : (
+
         <main>
+
           <section className="welcome">
             <div className="welcome-pattern" aria-hidden="true">۞</div>
             <div className="eyebrow">السَّلَامُ عَلَيْكُمْ</div>
-            <h1>اجعل للقرآن<br /><em>نصيباً من يومك</em></h1>
+
+            <h1>
+              اجعل للقرآن<br />
+              <em>نصيباً من يومك</em>
+            </h1>
+
             <p>خطوات صغيرة، وصحبة دائمة مع كتاب الله.</p>
-            <a className="primary-button" href="#daily" onClick={() => setActive('وردي')}>
+
+            <a
+              className="primary-button"
+              href="#daily"
+              onClick={() => setActive('وردي')}
+            >
               ابدأ وردك <span>←</span>
             </a>
           </section>
@@ -244,22 +364,33 @@ function App() {
               <span className="eyebrow dark">وِردك اليومي</span>
               <h2>على قدر استطاعتك</h2>
             </div>
-            <button className="text-button" onClick={() => setShowGoal(true)}>
+
+            <button
+              className="text-button"
+              onClick={() => setShowGoal(true)}
+            >
               تعديل الهدف
             </button>
           </section>
 
           <section className="progress-card">
             <div className="progress-copy">
-              <div><strong>{done}</strong><span>من {goal} صفحات</span></div>
+              <div>
+                <strong>{done}</strong>
+                <span>من {goal} صفحات</span>
+              </div>
               <span className="progress-percent">{progress}%</span>
             </div>
+
             <div className="progress-track">
               <span style={{ width: `${progress}%` }} />
             </div>
+
             <div className="progress-footer">
               <span>واصل، ولو بصفحة واحدة 🌿</span>
-              <button onClick={addPage} disabled={done >= goal}>+ أنجزت صفحة</button>
+              <button onClick={addPage} disabled={done >= goal}>
+                + أنجزت صفحة
+              </button>
             </div>
           </section>
 
@@ -271,30 +402,47 @@ function App() {
           </section>
 
           <section className="feature-grid">
-            <button className="feature-card featured" onClick={() => setActive('المصحف')}>
+
+            <button
+              className="feature-card featured"
+              onClick={openMushaf}
+            >
               <span className="feature-icon">۞</span>
               <b>المصحف الشريف</b>
               <small>اقرأ بتدبّر وطمأنينة</small>
               <span className="card-arrow">←</span>
             </button>
-            <button className="feature-card" onClick={() => setActive('الاستماع')}>
+
+            <button
+              className="feature-card"
+              onClick={() => setActive('الاستماع')}
+            >
               <span className="feature-icon">♫</span>
               <b>استمع للقرآن</b>
               <small>اختر القارئ الذي تحب</small>
               <span className="card-arrow">←</span>
             </button>
-            <button className="feature-card" onClick={() => setActive('التفسير')}>
+
+            <button
+              className="feature-card"
+              onClick={() => setActive('التفسير')}
+            >
               <span className="feature-icon">◈</span>
               <b>التفسير</b>
               <small>تدبّر معاني الآيات</small>
               <span className="card-arrow">←</span>
             </button>
-            <button className="feature-card" onClick={() => setActive('علاماتي')}>
+
+            <button
+              className="feature-card"
+              onClick={() => setActive('علاماتي')}
+            >
               <span className="feature-icon">▱</span>
               <b>علاماتي</b>
               <small>عُد إلى موضع قراءتك</small>
               <span className="card-arrow">←</span>
             </button>
+
           </section>
 
           <section className="trust-note">
@@ -312,6 +460,7 @@ function App() {
               <button onClick={goHome}>العودة للرئيسية</button>
             </div>
           )}
+
         </main>
       )}
 
@@ -332,35 +481,60 @@ function App() {
       </nav>
 
       {showGoal && (
-        <div className="modal-backdrop" onClick={() => setShowGoal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()}>
-            <button className="close" onClick={() => setShowGoal(false)}>×</button>
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowGoal(false)}
+        >
+          <div
+            className="modal"
+            onClick={event => event.stopPropagation()}
+          >
+            <button
+              className="close"
+              onClick={() => setShowGoal(false)}
+            >
+              ×
+            </button>
+
             <span className="eyebrow dark">وِردك اليومي</span>
             <h2>كم صفحة تحب تقرأ يومياً؟</h2>
+
             <div className="goal-options">
-              {[1, 2, 4, 6, 10].map(n => (
+              {[1, 2, 4, 6, 10].map(number => (
                 <button
-                  className={goal === n ? 'chosen' : ''}
-                  key={n}
-                  onClick={() => saveGoal(n)}
+                  className={goal === number ? 'chosen' : ''}
+                  key={number}
+                  onClick={() => saveGoal(number)}
                 >
-                  {n} {n === 1 ? 'صفحة' : 'صفحات'}
+                  {number} {number === 1 ? 'صفحة' : 'صفحات'}
                 </button>
               ))}
             </div>
+
             <label>
               أو أدخل عدداً مخصصاً
-              <input type="number" min="1" max="30" defaultValue={goal} id="custom-goal" />
+              <input
+                type="number"
+                min="1"
+                max="30"
+                defaultValue={goal}
+                id="custom-goal"
+              />
             </label>
+
             <button
               className="primary-button full"
-              onClick={() => saveGoal(document.getElementById('custom-goal').value)}
+              onClick={() => {
+                const input = document.getElementById('custom-goal')
+                saveGoal(input.value)
+              }}
             >
               حفظ الهدف
             </button>
           </div>
         </div>
       )}
+
     </div>
   )
 }

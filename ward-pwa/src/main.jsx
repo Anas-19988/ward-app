@@ -40,13 +40,18 @@ function App() {
   const [selectedSurah, setSelectedSurah] = useState(null)
   const [loading, setLoading] = useState(false)
   const [quranError, setQuranError] = useState('')
-  const [quranReload, setQuranReload] = useState(0)
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
-      window.addEventListener('load', () => {
+      const registerWorker = () => {
         navigator.serviceWorker.register('/sw.js').catch(() => {})
-      })
+      }
+
+      window.addEventListener('load', registerWorker)
+
+      return () => {
+        window.removeEventListener('load', registerWorker)
+      }
     }
   }, [])
 
@@ -55,17 +60,18 @@ function App() {
 
     let cancelled = false
 
-    setLoading(true)
-    setQuranError('')
+    async function loadQuran() {
+      setLoading(true)
+      setQuranError('')
 
-    fetch('/quran-uthmani.txt')
-      .then(response => {
+      try {
+        const response = await fetch('/quran-uthmani.txt')
+
         if (!response.ok) {
           throw new Error('تعذر تحميل ملف القرآن')
         }
-        return response.text()
-      })
-      .then(text => {
+
+        const text = await response.text()
         const result = {}
 
         text.split(/\r?\n/).forEach(line => {
@@ -75,9 +81,7 @@ function App() {
           const second = line.indexOf('|', first + 1)
 
           const surahNumber = Number(line.slice(0, first))
-          const ayahNumber = Number(
-            line.slice(first + 1, second)
-          )
+          const ayahNumber = Number(line.slice(first + 1, second))
           const verseText = line.slice(second + 1)
 
           if (
@@ -97,28 +101,36 @@ function App() {
           }
         })
 
-        if (cancelled) return
-
         if (Object.keys(result).length !== 114) {
-          throw new Error('لم تكتمل قراءة بيانات السور')
+          throw new Error('بيانات السور غير مكتملة')
         }
 
-        setVerses(result)
-        setLoading(false)
-      })
-      .catch(() => {
+        for (let i = 1; i <= 114; i++) {
+          if (!result[i] || result[i].length === 0) {
+            throw new Error('توجد سورة غير مكتملة')
+          }
+        }
+
+        if (!cancelled) {
+          setVerses(result)
+          setLoading(false)
+        }
+      } catch (error) {
         if (!cancelled) {
           setQuranError(
-            'تعذر تحميل ملف القرآن. تأكد من وجود الملف داخل مجلد public واتصال الإنترنت.'
+            'تعذر تحميل ملف القرآن. تأكد من وجود الملف داخل مجلد public وحاول مرة أخرى.'
           )
           setLoading(false)
         }
-      })
+      }
+    }
+
+    loadQuran()
 
     return () => {
       cancelled = true
     }
-  }, [active, verses, quranReload])
+  }, [active, verses])
 
   const progress = Math.min(
     100,
@@ -145,17 +157,23 @@ function App() {
     setSelectedSurah(null)
   }
 
-  // السور التي تبدأ بالبسملة باستثناء الفاتحة والتوبة
-  const showOpeningBasmala =
-    selectedSurah !== null &&
-    selectedSurah !== 1 &&
-    selectedSurah !== 9
+  const retryQuran = () => {
+    setVerses({})
+    setQuranError('')
+    setLoading(false)
+    setActive('الرئيسية')
 
-  // نفصل البسملة للعرض فقط، دون تعديل النص الأصلي المحمّل
-  const getDisplayedAyahText = (ayah, index) => {
+    setTimeout(() => {
+      setActive('المصحف')
+    }, 100)
+  }
+
+  // فصل البسملة عن أول آية في السور التي تبدأ بها
+  const getAyahText = (ayah, surahNumber) => {
     if (
-      showOpeningBasmala &&
-      index === 0 &&
+      surahNumber !== 1 &&
+      surahNumber !== 9 &&
+      ayah.number === 1 &&
       ayah.text.startsWith(BASMALA)
     ) {
       return ayah.text.slice(BASMALA.length).trimStart()
@@ -164,10 +182,22 @@ function App() {
     return ayah.text
   }
 
-  const retryQuran = () => {
-    setVerses({})
-    setSelectedSurah(null)
-    setQuranReload(value => value + 1)
+  const hasSeparateBasmala = () => {
+    if (
+      selectedSurah === null ||
+      selectedSurah === 1 ||
+      selectedSurah === 9
+    ) {
+      return false
+    }
+
+    const firstAyah = verses[selectedSurah]?.[0]
+
+    return Boolean(
+      firstAyah &&
+      firstAyah.number === 1 &&
+      firstAyah.text.startsWith(BASMALA)
+    )
   }
 
   return (
@@ -178,9 +208,9 @@ function App() {
           className="brand"
           href="#home"
           onClick={goHome}
+          aria-label="وِرد - الرئيسية"
         >
           <span className="brand-mark">و</span>
-
           <span>
             <b>وِرد</b>
             <small>رفيقك اليومي مع القرآن الكريم</small>
@@ -189,6 +219,7 @@ function App() {
 
         <button
           className="icon-button"
+          aria-label="الإعدادات"
           onClick={() => setActive('الإعدادات')}
         >
           ⚙
@@ -196,6 +227,7 @@ function App() {
       </header>
 
       {active === 'المصحف' ? (
+
         <main className="quran-section">
 
           <div className="quran-header">
@@ -223,7 +255,7 @@ function App() {
                 </div>
               )}
 
-              {!loading && !quranError && (
+              {!loading && !quranError && Object.keys(verses).length > 0 && (
                 <div className="surah-list">
                   {surahNames.map((name, index) => {
                     const number = index + 1
@@ -255,31 +287,36 @@ function App() {
               <div className="quran-header">
                 <h2>{surahNames[selectedSurah - 1]}</h2>
                 <p>
-                  سورة رقم {selectedSurah}
-                  {' · '}
-                  {verses[selectedSurah]?.length || 0} آية
+                  سورة رقم {selectedSurah} · {verses[selectedSurah]?.length || 0} آية
                 </p>
               </div>
 
               <div className="quran-verses">
 
-                {showOpeningBasmala && (
-                  <div className="quran-basmala">
+                {hasSeparateBasmala() && (
+                  <div
+                    className="quran-basmala"
+                    style={{
+                      display: 'block',
+                      width: '100%',
+                      textAlign: 'center',
+                      direction: 'rtl',
+                      fontFamily: 'Amiri, serif',
+                      fontSize: '1.35em',
+                      lineHeight: 2.2,
+                      padding: '8px 0 24px'
+                    }}
+                  >
                     {BASMALA}
                   </div>
                 )}
 
-                {verses[selectedSurah]?.map((ayah, index) => (
+                {verses[selectedSurah]?.map(ayah => (
                   <React.Fragment key={ayah.number}>
-                    {getDisplayedAyahText(ayah, index)}
-
-                    {' '}
-
+                    {getAyahText(ayah, selectedSurah)}{' '}
                     <span className="quran-verse-number">
                       ﴿{ayah.number}﴾
-                    </span>
-
-                    {' '}
+                    </span>{' '}
                   </React.Fragment>
                 ))}
 
@@ -291,40 +328,26 @@ function App() {
             <span>✧</span>
             <p>
               <b>مصدر النص القرآني</b><br />
-              نص Tanzil بالرسم العثماني.
-              تم فصل البسملة للعرض دون تغيير بيانات المصدر.
-              {' '}
-              <a
-                href="https://tanzil.net"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Tanzil
-              </a>
+              نص Tanzil بالرسم العثماني. لم تتم إعادة كتابة نص الآيات.
             </p>
           </div>
 
         </main>
+
       ) : (
+
         <main>
 
           <section className="welcome">
-            <div className="welcome-pattern" aria-hidden="true">
-              ۞
-            </div>
-
-            <div className="eyebrow">
-              السَّلَامُ عَلَيْكُمْ
-            </div>
+            <div className="welcome-pattern" aria-hidden="true">۞</div>
+            <div className="eyebrow">السَّلَامُ عَلَيْكُمْ</div>
 
             <h1>
               اجعل للقرآن<br />
               <em>نصيباً من يومك</em>
             </h1>
 
-            <p>
-              خطوات صغيرة، وصحبة دائمة مع كتاب الله.
-            </p>
+            <p>خطوات صغيرة، وصحبة دائمة مع كتاب الله.</p>
 
             <a
               className="primary-button"
@@ -337,9 +360,7 @@ function App() {
 
           <section className="section-heading" id="daily">
             <div>
-              <span className="eyebrow dark">
-                وِردك اليومي
-              </span>
+              <span className="eyebrow dark">وِردك اليومي</span>
               <h2>على قدر استطاعتك</h2>
             </div>
 
@@ -357,10 +378,7 @@ function App() {
                 <strong>{done}</strong>
                 <span>من {goal} صفحات</span>
               </div>
-
-              <span className="progress-percent">
-                {progress}%
-              </span>
+              <span className="progress-percent">{progress}%</span>
             </div>
 
             <div className="progress-track">
@@ -369,7 +387,6 @@ function App() {
 
             <div className="progress-footer">
               <span>واصل، ولو بصفحة واحدة 🌿</span>
-
               <button
                 onClick={addPage}
                 disabled={done >= goal}
@@ -381,9 +398,7 @@ function App() {
 
           <section className="section-heading compact">
             <div>
-              <span className="eyebrow dark">
-                اكتشف وِرد
-              </span>
+              <span className="eyebrow dark">اكتشف وِرد</span>
               <h2>مساحتك مع القرآن</h2>
             </div>
           </section>
@@ -443,9 +458,7 @@ function App() {
           {active !== 'الرئيسية' && (
             <div className="notice">
               <b>{active}</b>
-              <span>
-                هذا القسم ضمن مراحل التطوير القادمة.
-              </span>
+              <span>هذا القسم ضمن مراحل التطوير القادمة.</span>
               <button onClick={goHome}>
                 العودة للرئيسية
               </button>
@@ -455,10 +468,7 @@ function App() {
         </main>
       )}
 
-      <nav
-        className="bottom-nav"
-        aria-label="التنقل الرئيسي"
-      >
+      <nav className="bottom-nav" aria-label="التنقل الرئيسي">
         {['الرئيسية', 'المصحف', 'الاستماع', 'علاماتي'].map((item, i) => (
           <button
             key={item}
@@ -490,10 +500,7 @@ function App() {
               ×
             </button>
 
-            <span className="eyebrow dark">
-              وِردك اليومي
-            </span>
-
+            <span className="eyebrow dark">وِردك اليومي</span>
             <h2>كم صفحة تحب تقرأ يومياً؟</h2>
 
             <div className="goal-options">
@@ -510,7 +517,6 @@ function App() {
 
             <label>
               أو أدخل عدداً مخصصاً
-
               <input
                 type="number"
                 min="1"
